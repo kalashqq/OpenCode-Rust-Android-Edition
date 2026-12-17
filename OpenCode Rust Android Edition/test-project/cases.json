@@ -1,0 +1,5 @@
+[
+  { "price": 100, "quantity": 3, "discountPercent": 10, "expected": 270 },
+  { "price": 250, "quantity": 2, "discountPercent": 0, "expected": 500 },
+  { "price": 80, "quantity": 1, "discountPercent": 100, "expected": 0 }
+]

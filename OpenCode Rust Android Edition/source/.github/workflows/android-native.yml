@@ -1,0 +1,99 @@
+name: OpenCode Android ARM64
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["android/**", "packages/ai-rs/**", ".github/workflows/android-native.yml"]
+  push:
+    paths: ["android/**", "packages/ai-rs/**", ".github/workflows/android-native.yml"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: android
+    shell: bash
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUSTUP_TOOLCHAIN: "1.99.1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: android/package-lock.json
+      - uses: android-actions/setup-android@v3
+      - run: |
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'platform-tools'
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target aarch64-linux-android
+          npm ci
+      - name: Rust checks
+        working-directory: android/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --no-deps -- -D warnings
+          cargo test --locked
+      - name: Debug
+        run: ./build.sh debug
+      - name: Release APK and AAB
+        env:
+          SIGNING_FILE: ${{ github.event_name == 'workflow_dispatch' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          OPENCODE_KEY_ALIAS: ${{ github.event_name == 'workflow_dispatch' && secrets.ANDROID_KEY_ALIAS || '' }}
+          OPENCODE_KEY_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && secrets.ANDROID_KEY_PASSWORD || '' }}
+          OPENCODE_STORE_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && secrets.ANDROID_STORE_PASSWORD || '' }}
+        run: |
+          if [[ -n "$SIGNING_FILE" ]]; then
+            export OPENCODE_KEYSTORE="$RUNNER_TEMP/release.jks"
+            trap 'rm "$OPENCODE_KEYSTORE"' EXIT
+            printf '%s' "$SIGNING_FILE" | base64 --decode > "$OPENCODE_KEYSTORE"
+            unset SIGNING_FILE
+          else
+            echo "::notice::Signing Release with the ephemeral CI debug certificate for testing only"
+            export OPENCODE_KEYSTORE="$HOME/.android/debug.keystore"
+            export OPENCODE_KEY_ALIAS=androiddebugkey OPENCODE_STORE_PASSWORD=android OPENCODE_KEY_PASSWORD=android
+          fi
+          ./build.sh release
+      - name: Check signatures, ABI and alignment
+        run: |
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          for file in src-tauri/gen/android/app/build/outputs/apk/*/*.apk; do
+            apksigner verify "$file"
+            zipalign -c -P 16 4 "$file"
+            aapt dump badging "$file" > "$RUNNER_TEMP/badging"
+            grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging"
+            grep -Fx "sdkVersion:'31'" "$RUNNER_TEMP/badging"
+          done
+          jarsigner -verify src-tauri/gen/android/app/build/outputs/bundle/release/app-release.aab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencode-arm64
+          if-no-files-found: error
+          path: |
+            android/src-tauri/gen/android/app/build/outputs/apk/*/*.apk
+            android/src-tauri/gen/android/app/build/outputs/bundle/release/*.aab
+      - name: Set up emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Launch the ARM64 APK on Android 12 with the Google APIs native bridge
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          target: google_apis
+          arch: x86_64
+          script: cd android && ./smoke.sh

@@ -1,0 +1,11 @@
+{
+  "permission": {
+    "edit": { "src/cart.js": "ask", "cases.json": "deny" }
+  },
+  "agent": { "build": { "steps": 8 }, "plan": { "steps": 5 } },
+  "command": {
+    "audit": {
+      "template": "Проверь функцию total в src/cart.js по примерам cases.json. Ничего не меняй. $ARGUMENTS"
+    }
+  }
+}
